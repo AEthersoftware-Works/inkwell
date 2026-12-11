@@ -8,6 +8,7 @@ name = "inkwell"
 path = "src/main.rs"
 
 [dependencies]
+inkwell-ggml = { path = "../crates/inkwell-ggml" }
 inkwell-gguf = { path = "../crates/inkwell-gguf" }
 inkwell-core = { path = "../crates/inkwell-core" }
 inkwell-tokenizer = { path = "../crates/inkwell-tokenizer" }
@@ -24,5 +25,6 @@ inkwell-run = { path = "../crates/inkwell-run" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+fancy-regex = "0.14"
 [lints]
 workspace = true

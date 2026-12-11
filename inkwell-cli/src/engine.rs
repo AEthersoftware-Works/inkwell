@@ -1,16 +1,16 @@
 //! High-level inference engine wrapping `Runner`, `Tokenizer`, and `Sampler`.
 
-use crate::chat_template::{
-    parse_tool_invocation, InklingSpecialIds, InklingStreamParser, StreamChannel, TokenAction,
-    ToolCall,
-};
+use crate::chat_template::{InklingStreamParser, StreamChannel, TokenAction};
 use inkwell_core::InklingConfig;
+use inkwell_ggml::{
+    ink_grammar_accept_token, ink_grammar_free, ink_grammar_init, ink_grammar_is_done,
+    ink_grammar_valid_mask,
+};
 use inkwell_gguf::GgufFile;
 use inkwell_run::runner::Runner;
 use inkwell_sampler::{apply_penalties, Penalties, Rng, Sampler};
 use inkwell_tokenizer::Tokenizer;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Sampling and stop controls for one generation request.
@@ -28,17 +28,14 @@ pub struct GenParams {
     pub min_p: f32,
     /// Repetition penalty (`1.0` = disabled).
     pub repeat_penalty: f32,
-    /// Presence penalty (`0.0` = disabled): subtracted once from every logit
-    /// whose token already appeared in the recent window.
-    pub presence_penalty: f32,
-    /// Frequency penalty (`0.0` = disabled): subtracted once per occurrence.
-    pub frequency_penalty: f32,
     /// Optional deterministic RNG seed.
     pub seed: Option<u64>,
     /// Stop strings (generation halts when output ends with any stop string).
     pub stop: Vec<String>,
     /// When true, parse Inkling-2 `<|content_thinking|>` / `<|content_text|>` framing.
     pub chat_mode: bool,
+
+    pub grammar: Option<String>,
 }
 
 impl Default for GenParams {
@@ -50,11 +47,10 @@ impl Default for GenParams {
             top_k: 40,
             min_p: 0.05,
             repeat_penalty: 1.0,
-            presence_penalty: 0.0,
-            frequency_penalty: 0.0,
             seed: None,
             stop: Vec::new(),
             chat_mode: true,
+            grammar: None,
         }
     }
 }
@@ -66,8 +62,8 @@ pub enum GenChunk {
     Content(String),
     /// Reasoning text (`<|content_thinking|>`).
     Reasoning(String),
-    /// Structured tool invocation (`<|content_invoke_tool_json|>` / `<|content_invoke_tool_text|>`).
-    ToolCall(ToolCall),
+    /// Raw tool-call JSON (after `< |content_invoke_tool_json|>`, grammar-constrained).
+    ToolCall(String),
 }
 
 /// Completed generation summary.
@@ -83,17 +79,13 @@ pub struct GenStats {
     pub prefill_ms: f64,
     /// Wall-clock decode time in milliseconds.
     pub decode_ms: f64,
-    /// `finish_reason` reported to the API client: `"stop"` or `"length"`.
+    /// OpenAI `finish_reason`: `"stop"` or `"length"`.
     pub finish_reason: &'static str,
 }
 
 impl GenStats {
     /// Prefill throughput in tokens/sec.
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "throughput counters fit f64's mantissa"
-    )]
     pub fn prefill_tps(&self) -> f64 {
         if self.prefill_ms > 0.0 {
             self.prefilled_tokens as f64 / (self.prefill_ms * 1e-3)
@@ -104,10 +96,6 @@ impl GenStats {
 
     /// Decode throughput in tokens/sec.
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "throughput counters fit f64's mantissa"
-    )]
     pub fn decode_tps(&self) -> f64 {
         if self.decode_ms > 0.0 {
             self.completion_tokens as f64 / (self.decode_ms * 1e-3)
@@ -133,13 +121,6 @@ fn stop_prefix_len(content_tail: &str, current_text: &str, stops: &[String]) -> 
         keep -= 1;
     }
     Some(keep)
-}
-
-/// Tokens actually processed by prefill for a `prompt_len`-token prompt when
-/// the KV cache already held `start_pos` tokens. The last prompt token seeds
-/// decoding and never belongs to the prefill delta, so it is excluded.
-fn prefill_delta_len(prompt_len: usize, start_pos: usize) -> usize {
-    prompt_len.saturating_sub(1).saturating_sub(start_pos)
 }
 
 /// Incremental UTF-8 decoder that buffers incomplete multi-byte sequences across tokens.
@@ -199,14 +180,8 @@ pub struct Engine {
     tokenizer: Tokenizer,
     model_id: String,
     max_ctx: usize,
-    /// Stream-parser special token ids, resolved once at load time.
-    special: InklingSpecialIds,
     /// Exact sequence of token ids currently committed in the runner's KV cache + conv state.
     cached_ids: Vec<u32>,
-    /// Shortest prompt delta worth batching (`INKWELL_PREFILL_MIN`, read once at load).
-    prefill_min: usize,
-    /// Batched prefill on/off (`INKWELL_NO_PREFILL`, read once at load).
-    prefill_batched: bool,
     /// Keep backing mmaps alive while `runner` holds raw pointers into them (e.g. `embd_src`).
     /// Declared after `runner` so `runner` drops first.
     _gguf: Option<GgufFile>,
@@ -273,7 +248,10 @@ pub fn load_tokenizer_for_dir(dir: &Path) -> Result<Tokenizer, String> {
     load_tokenizer_for_dir_with_limit(dir, Some(InklingConfig::rexl3().vocab_unpadded))
 }
 
-fn load_tokenizer_for_dir_with_limit(dir: &Path, max_vocab: Option<u32>) -> Result<Tokenizer, String> {
+fn load_tokenizer_for_dir_with_limit(
+    dir: &Path,
+    max_vocab: Option<u32>,
+) -> Result<Tokenizer, String> {
     let validate_vocab = |path: &Path, tok: Tokenizer| -> Result<Tokenizer, String> {
         if let Some(limit) = max_vocab {
             if tok.n_tokens() > limit {
@@ -355,8 +333,8 @@ impl Engine {
                 Tokenizer::from_gguf(&gg).map_err(|e| format!("failed to load tokenizer: {e}"))?
             };
             inkwell_run::prof::mark("tokenizer_done");
-            let cfg = InklingConfig::from_gguf(&gg)
-                .map_err(|e| format!("invalid GGUF config: {e}"))?;
+            let cfg =
+                InklingConfig::from_gguf(&gg).map_err(|e| format!("invalid GGUF config: {e}"))?;
             (Some(gg), tokenizer, cfg)
         };
         let model_id = p
@@ -393,22 +371,12 @@ impl Engine {
         };
 
         inkwell_run::prof::mark("engine_ready");
-        let special = InklingSpecialIds::new(&tokenizer);
-        // Legacy tuning knobs, resolved once instead of on every request.
-        let prefill_min = std::env::var("INKWELL_PREFILL_MIN")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(24);
-        let prefill_batched = std::env::var_os("INKWELL_NO_PREFILL").is_none();
         Ok(Self {
             runner,
             tokenizer,
             model_id,
             max_ctx,
-            special,
             cached_ids: Vec::new(),
-            prefill_min,
-            prefill_batched,
             _gguf: gg_opt,
             _st_repo: st_repo_opt,
         })
@@ -433,15 +401,11 @@ impl Engine {
     }
 
     /// Run prefill + decode for `prompt_ids`, invoking `on_chunk` for each decoded piece.
-    ///
-    /// `cancel` is polled before prefill, between serial prefill tokens, and before
-    /// every decode step, so a client that hung up stops costing GPU time at once.
-    /// Return `false` from `on_chunk` to abort early as well (e.g., a dead channel).
+    /// Return `false` from `on_chunk` to abort early (e.g., client disconnected).
     pub fn generate<F>(
         &mut self,
         prompt_ids: &[u32],
         params: &GenParams,
-        cancel: &AtomicBool,
         mut on_chunk: F,
     ) -> Result<GenStats, String>
     where
@@ -459,10 +423,6 @@ impl Engine {
         }
 
         let prompt_len = prompt_ids.len();
-        // A client that is already gone must not cost a single GPU op.
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(empty_stats(prompt_len));
-        }
         // Reuse existing KV + conv state when the new prompt strictly extends the
         // exact token sequence already committed on the GPU (multi-turn chat / serve).
         let can_reuse = !self.cached_ids.is_empty()
@@ -478,22 +438,29 @@ impl Engine {
         };
 
         let t_prefill = Instant::now();
-        let mut pos = i64::try_from(start_pos).map_err(|_| "start position overflow".to_owned())?;
+        let mut pos: i64 = start_pos as i64;
         if start_pos < prompt_len - 1 {
             let delta = &prompt_ids[start_pos..prompt_len - 1];
-            self.prefill(delta, pos, cancel)?;
-            if cancel.load(Ordering::Relaxed) {
-                // Prefill stopped part-way: report what was done and never decode.
-                let mut stats = empty_stats(prompt_len);
-                stats.prefill_ms = t_prefill.elapsed().as_secs_f64() * 1e3;
-                stats.prefilled_tokens = self.cached_ids.len().saturating_sub(start_pos);
-                return Ok(stats);
+            let prefill_min: usize = std::env::var("INKWELL_PREFILL_MIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(24);
+            let use_chunked =
+                std::env::var_os("INKWELL_NO_PREFILL").is_none() && delta.len() >= prefill_min;
+            if use_chunked {
+                let _ = self.runner.prefill_chunked(delta, pos);
+                pos += delta.len() as i64;
+            } else {
+                for &tid in delta {
+                    self.runner.step_prompt_state(tid, pos);
+                    pos += 1;
+                }
             }
-            pos += i64::try_from(delta.len()).map_err(|_| "prompt too long".to_owned())?;
+            self.cached_ids.extend_from_slice(delta);
             self.runner.clear_step_cache();
         }
         let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1e3;
-        let prefilled_tokens = prefill_delta_len(prompt_len, start_pos);
+        let prefilled_tokens = (prompt_len - 1).saturating_sub(start_pos) + 1;
 
         let t_decode = Instant::now();
         let max_gen = params
@@ -502,7 +469,7 @@ impl Engine {
         let seed = params.seed.unwrap_or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_or(42, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+                .map_or(42, |d| d.as_nanos() as u64)
         });
         let mut rng = Rng::new(seed);
         let sampler = Sampler {
@@ -513,27 +480,17 @@ impl Engine {
         };
         let penalties = Penalties {
             repeat: params.repeat_penalty,
-            frequency: params.frequency_penalty,
-            presence: params.presence_penalty,
+            frequency: 0.0,
+            presence: 0.0,
             last_n: 64,
         };
-        // Penalties only reorder the distribution, so they are free to skip when
-        // they are all at their disabled values.
-        let no_penalties = (params.repeat_penalty - 1.0).abs() < 1e-6
-            && params.frequency_penalty == 0.0
-            && params.presence_penalty == 0.0;
-        let fast_greedy = params.temperature == 0.0 && no_penalties;
-        let mut parser = InklingStreamParser::from_ids(self.special);
-        let eos_id = self.special.eos_id;
-        let eot_id = self.special.eot_id;
+        let fast_greedy = params.temperature == 0.0 && (params.repeat_penalty - 1.0).abs() < 1e-6;
+        let mut parser = InklingStreamParser::new(&self.tokenizer);
+        let eos_id = self.tokenizer.eos_id();
+        let eot_id = self.tokenizer.token_id("< |endoftext|>");
 
         let mut content_dec = Utf8StreamDecoder::default();
         let mut reasoning_dec = Utf8StreamDecoder::default();
-        let mut header_dec = Utf8StreamDecoder::default();
-        let mut tool_dec = Utf8StreamDecoder::default();
-        let mut header_buf = String::new();
-        let mut tool_buf = String::new();
-        let mut active_tool_channel: Option<StreamChannel> = None;
         let mut recent: Vec<u32> = Vec::with_capacity(max_gen.min(256));
         let mut content_tail = String::new();
         let max_stop_len = params.stop.iter().map(String::len).max().unwrap_or(0);
@@ -541,31 +498,164 @@ impl Engine {
         let mut cur_id = prompt_ids[prompt_len - 1];
         let mut completion_tokens = 0usize;
         let mut finish_reason = "length";
-        // Set when generation stops on a stop string or an aborted consumer:
-        // whatever bytes the UTF-8 decoders still buffer are a truncated tail,
-        // so flushing them would leak a trailing U+FFFD into the reply.
-        let mut cut_mid_stream = false;
+
+        // Tool-call state
+        let tool_invoke_id = self.tokenizer.token_id("< |content_invoke_tool_json|>");
+        let (mut grammar_handle, mut grammar_active) = (std::ptr::null_mut(), false);
+        // let mut grammar_just_done = false;
+        let mut in_tool_call = false;
+        let mut tool_call_buff = String::new();
+        let mut brace_depth: i32 = 0;
+        let mut code_points_flat: Vec<u32> = Vec::new();
+        let mut code_point_offsets: Vec<usize> = Vec::new();
+
+        // Pre-compute code points if a grammar is provided
+        if params.grammar.is_some() {
+            (code_points_flat, code_point_offsets) = self.tokenizer.grammar_code_points();
+        }
 
         for _ in 0..max_gen {
-            // Per-decode-step cancellation: a hung-up client burns at most one
-            // more token before the engine wins back its GPU time.
-            if cancel.load(Ordering::Relaxed) {
-                finish_reason = "stop";
-                cut_mid_stream = true;
-                break;
-            }
-            let next_id = if fast_greedy {
+            // When grammar is active, always use the logits path (can't use fast_greedy)
+            let use_greedy = fast_greedy && !grammar_active;
+            let next_id = if use_greedy {
                 self.runner.step_id(cur_id, pos)
             } else {
                 let mut logits = self.runner.step(cur_id, pos);
                 apply_penalties(&mut logits, &recent, &penalties);
+
+                // Apply grammar mask before sampling
+                if grammar_active {
+                    let n = self.tokenizer.n_tokens() as usize;
+                    let mut mask = vec![0u8; (n + 7) / 8];
+                    unsafe {
+                        inkwell_ggml::ink_grammar_valid_mask(
+                            grammar_handle,
+                            mask.as_mut_ptr(),
+                            n as i32,
+                        );
+                    }
+                    for i in 0..n {
+                        if mask[i / 8] & (1 << (i % 8)) == 0 {
+                            logits[i] = f32::NEG_INFINITY;
+                        }
+                    }
+                }
+
                 sampler.sample(&logits, &mut rng)
             };
+
             self.cached_ids.push(cur_id);
             pos += 1;
             cur_id = next_id;
             completion_tokens += 1;
             recent.push(next_id);
+
+            // Tool call detection
+            if !in_tool_call && tool_invoke_id == Some(next_id) {
+                in_tool_call = true;
+                tool_call_buff.clear();
+                brace_depth = 0;
+
+                if params.grammar.is_some() {
+                    let c_str = std::ffi::CString::new(
+                        params.grammar.as_ref().unwrap().as_str(),
+                    )
+                    .unwrap();
+                    let handle = unsafe {
+                        inkwell_ggml::ink_grammar_init(
+                            c_str.as_ptr(),
+                            code_point_offsets.len() as i32,
+                            code_points_flat.as_ptr(),
+                            code_point_offsets.as_ptr(),
+                        )
+                    };
+                    if !handle.is_null() {
+                        grammar_handle = handle;
+                        grammar_active = true;
+                    }
+                }
+                continue;
+            }
+
+            if in_tool_call {
+                if grammar_active {
+                    unsafe {
+                        inkwell_ggml::ink_grammar_accept_token(grammar_handle, next_id as i32);
+                    }
+                }
+
+                let bytes = self
+                    .tokenizer
+                    .decode_bytes(next_id)
+                    .map_err(|e| format!("decode error: {e}"))?;
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                tool_call_buff.push_str(&text);
+
+                let done = if grammar_active {
+                    let r = unsafe { inkwell_ggml::ink_grammar_is_done(grammar_handle) };
+                    r == 1
+                } else {
+                    for c in text.chars() {
+                        match c {
+                            '{' | '[' => brace_depth += 1,
+                            '}' | ']' => brace_depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    brace_depth <= 0 && !tool_call_buff.is_empty()
+                };
+
+                if done {
+                    let json_str = std::mem::take(&mut tool_call_buff);
+                    in_tool_call = false;
+                    if !grammar_handle.is_null() {
+                        unsafe { inkwell_ggml::ink_grammar_free(grammar_handle) };
+                        grammar_handle = std::ptr::null_mut();
+                        grammar_active = false;
+                    }
+                    if !on_chunk(GenChunk::ToolCall(json_str)) {
+                        finish_reason = "stop";
+                        break;
+                    }
+                    finish_reason = "tool_calls";
+                    break;
+                }
+                continue;
+            }
+            // End: Tool Call Detection
+
+            // Original Code:
+            // // Activate grammar when tool-invoke token is emitted
+            // if !grammar_active && params.grammar.is_some() && tool_invoke_id == Some(next_id) {
+            //     if let Some(ref gstr) = params.grammar {
+            //         let c_str = std::ffi::CString::new(gstr.as_str()).unwrap();
+            //         let handle = unsafe {
+            //             inkwell_ggml::ink_grammar_init(
+            //                 c_str.as_ptr(),
+            //                 code_point_offsets.len() as i32,
+            //                 code_points_flat.as_ptr(),
+            //                 code_point_offsets.as_ptr(),
+            //             )
+            //         };
+            //         if !handle.is_null() {
+            //             grammar_handle = handle;
+            //             grammar_active = true;
+            //         }
+            //     }
+            // }
+
+            // Accept token into grammar after sampling
+            // if grammar_active {
+            //     unsafe {
+            //         inkwell_ggml::ink_grammar_accept_token(grammar_handle, next_id as i32);
+            //     }
+            //     // Check if grammar is satisfied (all stacks empty)
+            //     if unsafe { inkwell_ggml::ink_grammar_is_done(grammar_handle) } == 1 {
+            //         grammar_active = false;
+            //         // Grammar done — the JSON is complete
+            //         grammar_just_done = true;
+            //     }
+            // }
 
             let action = if params.chat_mode {
                 parser.feed(next_id)
@@ -580,109 +670,78 @@ impl Engine {
                     finish_reason = "stop";
                     break;
                 }
-                TokenAction::Skip => {}
-                TokenAction::EndMessage(channel) => {
-                    if matches!(channel, StreamChannel::ToolJson | StreamChannel::ToolText) {
-                        header_buf.push_str(&header_dec.flush());
-                        tool_buf.push_str(&tool_dec.flush());
-                        let keep_going =
-                            if let Some(tc) = parse_tool_invocation(channel, &header_buf, &tool_buf) {
-                                on_chunk(GenChunk::ToolCall(tc))
-                            } else if !tool_buf.is_empty() {
-                                on_chunk(GenChunk::Content(std::mem::take(&mut tool_buf)))
-                            } else {
-                                true
-                            };
-                        if !keep_going {
-                            finish_reason = "stop";
-                            cut_mid_stream = true;
-                            break;
-                        }
-                        tool_buf.clear();
-                        active_tool_channel = None;
-                    }
-                    let _ = header_dec.flush();
-                    header_buf.clear();
-                }
+                TokenAction::Skip => continue,
                 TokenAction::Emit(channel) => {
                     let bytes = self
                         .tokenizer
                         .decode_bytes(next_id)
                         .map_err(|e| format!("decode error: {e}"))?;
-                    match channel {
-                        StreamChannel::Header => {
-                            header_buf.push_str(&header_dec.push(&bytes));
-                        }
-                        StreamChannel::ToolJson | StreamChannel::ToolText => {
-                            active_tool_channel = Some(channel);
-                            tool_buf.push_str(&tool_dec.push(&bytes));
-                        }
-                        StreamChannel::Content | StreamChannel::Reasoning => {
-                            let text = match channel {
-                                StreamChannel::Content => content_dec.push(&bytes),
-                                StreamChannel::Reasoning => reasoning_dec.push(&bytes),
-                                _ => unreachable!(),
-                            };
-                            if text.is_empty() {
-                                continue;
-                            }
-                            if channel == StreamChannel::Content && !params.stop.is_empty() {
-                                content_tail.push_str(&text);
-                                if let Some(keep) = stop_prefix_len(&content_tail, &text, &params.stop) {
-                                    if keep > 0
-                                        && !on_chunk(GenChunk::Content(text[..keep].to_owned()))
-                                    {
-                                        finish_reason = "stop";
-                                        cut_mid_stream = true;
-                                        break;
-                                    }
-                                    finish_reason = "stop";
-                                    cut_mid_stream = true;
-                                    break;
-                                }
-                                if content_tail.len() > max_stop_len + 64 {
-                                    let trim = content_tail.len() - (max_stop_len + 32);
-                                    let idx = content_tail
-                                        .char_indices()
-                                        .find(|(i, _)| *i >= trim)
-                                        .map_or(0, |(i, _)| i);
-                                    content_tail.drain(..idx);
-                                }
-                            }
-                            let keep_going = match channel {
-                                StreamChannel::Content => on_chunk(GenChunk::Content(text)),
-                                StreamChannel::Reasoning => on_chunk(GenChunk::Reasoning(text)),
-                                _ => unreachable!(),
-                            };
-                            if !keep_going {
+                    let text = match channel {
+                        StreamChannel::Content => content_dec.push(&bytes),
+                        StreamChannel::Reasoning => reasoning_dec.push(&bytes),
+                    };
+                    if text.is_empty() {
+                    //     continue;
+                    // }
+                    //
+                    // if grammar_active || grammar_just_done {
+                    //     tool_call_buff.push_str(&text);
+                    //     if grammar_just_done {
+                    //         grammar_just_done = false;
+                    //         let json_str = std::mem::take(&mut tool_call_buff);
+                    //         if !on_chunk(GenChunk::ToolCall(json_str)) {
+                    //             finish_reason = "stop";
+                    //             break;
+                    //         }
+                    //         finish_reason = "tool_calls";
+                    //         break;
+                    //     }
+                        continue;
+                    }
+
+                    if channel == StreamChannel::Content && !params.stop.is_empty() {
+                        content_tail.push_str(&text);
+                        if let Some(keep) = stop_prefix_len(&content_tail, &text, &params.stop) {
+                            if keep > 0 && !on_chunk(GenChunk::Content(text[..keep].to_owned())) {
                                 finish_reason = "stop";
-                                cut_mid_stream = true;
                                 break;
                             }
+                            finish_reason = "stop";
+                            break;
                         }
+                        if content_tail.len() > max_stop_len + 64 {
+                            let trim = content_tail.len() - (max_stop_len + 32);
+                            let idx = content_tail
+                                .char_indices()
+                                .find(|(i, _)| *i >= trim)
+                                .map_or(0, |(i, _)| i);
+                            content_tail.drain(..idx);
+                        }
+                    }
+                    let keep_going = match channel {
+                        StreamChannel::Content => on_chunk(GenChunk::Content(text)),
+                        StreamChannel::Reasoning => on_chunk(GenChunk::Reasoning(text)),
+                    };
+                    if !keep_going {
+                        finish_reason = "stop";
+                        break;
                     }
                 }
             }
         }
 
-        if !cut_mid_stream {
-            let rem_r = reasoning_dec.flush();
-            if !rem_r.is_empty() {
-                let _ = on_chunk(GenChunk::Reasoning(rem_r));
-            }
-            let rem_c = content_dec.flush();
-            if !rem_c.is_empty() {
-                let _ = on_chunk(GenChunk::Content(rem_c));
-            }
-            if let Some(ch) = active_tool_channel {
-                header_buf.push_str(&header_dec.flush());
-                tool_buf.push_str(&tool_dec.flush());
-                if !tool_buf.is_empty() {
-                    if let Some(tc) = parse_tool_invocation(ch, &header_buf, &tool_buf) {
-                        let _ = on_chunk(GenChunk::ToolCall(tc));
-                    }
-                }
-            }
+        // Cleanup: free grammar if generation ended mid-tool-call (e.g., max_tokens hit)
+        if !grammar_handle.is_null() {
+            unsafe { inkwell_ggml::ink_grammar_free(grammar_handle) }
+        }
+
+        let rem_r = reasoning_dec.flush();
+        if !rem_r.is_empty() {
+            let _ = on_chunk(GenChunk::Reasoning(rem_r));
+        }
+        let rem_c = content_dec.flush();
+        if !rem_c.is_empty() {
+            let _ = on_chunk(GenChunk::Content(rem_c));
         }
 
         let decode_ms = t_decode.elapsed().as_secs_f64() * 1e3;
@@ -695,76 +754,11 @@ impl Engine {
             finish_reason,
         })
     }
-
-    /// Write `delta` into the runner's KV + conv state starting at `pos`.
-    ///
-    /// `cached_ids` only gains the tokens the runner actually accepted, so a
-    /// cancelled prefill never leaves the engine claiming state it does not have.
-    /// The batched prefill's last-row logits belong to the token before the decode
-    /// seed and are never sampled, so only the state write matters.
-    fn prefill(&mut self, delta: &[u32], pos: i64, cancel: &AtomicBool) -> Result<(), String> {
-        if delta.is_empty() {
-            return Ok(());
-        }
-        let len = i64::try_from(delta.len()).map_err(|_| "prompt too long".to_owned())?;
-        let end = pos
-            .checked_add(len)
-            .ok_or_else(|| "context position overflow".to_owned())?;
-        let max_ctx = i64::try_from(self.max_ctx).map_err(|_| "max_ctx overflow".to_owned())?;
-        // `Runner::prefill_chunked` asserts (rather than returns) on a span that
-        // would index past the KV arenas, so reject it here as a client error.
-        if end > max_ctx {
-            return Err(format!("prompt length ({end}) exceeds max_ctx ({max_ctx})"));
-        }
-
-        if self.prefill_batched && delta.len() >= self.prefill_min {
-            self.runner.prefill_chunked(delta, pos);
-            self.cached_ids.extend_from_slice(delta);
-            return Ok(());
-        }
-
-        let mut done = 0usize;
-        for &tid in delta {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let at = pos + i64::try_from(done).map_err(|_| "prompt too long".to_owned())?;
-            self.runner.step_prompt_state(tid, at);
-            done += 1;
-        }
-        self.cached_ids.extend_from_slice(&delta[..done]);
-        Ok(())
-    }
-}
-
-/// Zeroed stats for a request that produced nothing (cancelled before decode).
-fn empty_stats(prompt_len: usize) -> GenStats {
-    GenStats {
-        prompt_tokens: prompt_len,
-        prefilled_tokens: 0,
-        completion_tokens: 0,
-        prefill_ms: 0.0,
-        decode_ms: 0.0,
-        finish_reason: "stop",
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{prefill_delta_len, stop_prefix_len, GenStats};
-
-    #[test]
-    fn prefill_delta_excludes_the_decode_seed_token() {
-        // Fresh prompt: every token but the last one goes through prefill.
-        assert_eq!(prefill_delta_len(120, 0), 119);
-        // KV-prefix reuse: only the new tail is prefilled.
-        assert_eq!(prefill_delta_len(120, 30), 89);
-        // Single-token and fully-reused prompts prefill nothing.
-        assert_eq!(prefill_delta_len(1, 0), 0);
-        assert_eq!(prefill_delta_len(5, 5), 0);
-        // Empty prompt saturates instead of underflowing.
-        assert_eq!(prefill_delta_len(0, 0), 0);
-    }
+    use super::{stop_prefix_len, GenStats};
 
     #[test]
     fn usage_prompt_tokens_is_full_prompt_while_prefill_rate_uses_delta() {

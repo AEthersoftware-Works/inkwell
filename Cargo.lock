@@ -47,8 +47,10 @@ dependencies = [
 name = "inkwell-cli"
 version = "0.1.5"
 dependencies = [
+ "fancy-regex",
  "inkwell-core",
  "inkwell-cuda",
+ "inkwell-ggml",
  "inkwell-gguf",
  "inkwell-graph",
  "inkwell-kv",

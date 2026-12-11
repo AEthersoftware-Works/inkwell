@@ -20,9 +20,36 @@ extern "C" {
     pub fn ink_ctx_reset(c: *mut c_void);
     pub fn ink_tensor(c: *mut c_void, ty: c_int, nd: c_int, ne: *const i64) -> *mut c_void;
     pub fn ink_view_1d(c: *mut c_void, a: *mut c_void, n: i64, off: i64) -> *mut c_void;
-    pub fn ink_view_2d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, rs: i64, off: i64) -> *mut c_void;
-    pub fn ink_view_3d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, n2: i64, s1: i64, s2: i64, off: i64) -> *mut c_void;
-    pub fn ink_view_4d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, n2: i64, n3: i64, s1: i64, s2: i64, s3: i64, off: i64) -> *mut c_void;
+    pub fn ink_view_2d(
+        c: *mut c_void,
+        a: *mut c_void,
+        n0: i64,
+        n1: i64,
+        rs: i64,
+        off: i64,
+    ) -> *mut c_void;
+    pub fn ink_view_3d(
+        c: *mut c_void,
+        a: *mut c_void,
+        n0: i64,
+        n1: i64,
+        n2: i64,
+        s1: i64,
+        s2: i64,
+        off: i64,
+    ) -> *mut c_void;
+    pub fn ink_view_4d(
+        c: *mut c_void,
+        a: *mut c_void,
+        n0: i64,
+        n1: i64,
+        n2: i64,
+        n3: i64,
+        s1: i64,
+        s2: i64,
+        s3: i64,
+        off: i64,
+    ) -> *mut c_void;
     pub fn ink_set_name(t: *mut c_void, name: *const c_char) -> *mut c_void;
     pub fn ink_set_output(t: *mut c_void);
     pub fn ink_set_input(t: *mut c_void);
@@ -44,37 +71,105 @@ extern "C" {
     pub fn ink_gelu(c: *mut c_void, a: *mut c_void) -> *mut c_void;
     pub fn ink_ssm_conv(c: *mut c_void, a: *mut c_void, b: *mut c_void) -> *mut c_void;
     pub fn ink_get_rows(c: *mut c_void, a: *mut c_void, b: *mut c_void) -> *mut c_void;
-    pub fn ink_soft_max_ext(c: *mut c_void, a: *mut c_void, mask: *mut c_void, scale: f32, mb: f32) -> *mut c_void;
+    pub fn ink_soft_max_ext(
+        c: *mut c_void,
+        a: *mut c_void,
+        mask: *mut c_void,
+        scale: f32,
+        mb: f32,
+    ) -> *mut c_void;
     pub fn ink_concat(c: *mut c_void, a: *mut c_void, b: *mut c_void, dim: c_int) -> *mut c_void;
     pub fn ink_cont(c: *mut c_void, a: *mut c_void) -> *mut c_void;
-    pub fn ink_permute(c: *mut c_void, a: *mut c_void, a0: c_int, a1: c_int, a2: c_int, a3: c_int) -> *mut c_void;
+    pub fn ink_permute(
+        c: *mut c_void,
+        a: *mut c_void,
+        a0: c_int,
+        a1: c_int,
+        a2: c_int,
+        a3: c_int,
+    ) -> *mut c_void;
     pub fn ink_reshape_2d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64) -> *mut c_void;
-    pub fn ink_reshape_3d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, n2: i64) -> *mut c_void;
-    pub fn ink_reshape_4d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, n2: i64, n3: i64) -> *mut c_void;
+    pub fn ink_reshape_3d(c: *mut c_void, a: *mut c_void, n0: i64, n1: i64, n2: i64)
+        -> *mut c_void;
+    pub fn ink_reshape_4d(
+        c: *mut c_void,
+        a: *mut c_void,
+        n0: i64,
+        n1: i64,
+        n2: i64,
+        n3: i64,
+    ) -> *mut c_void;
     pub fn ink_transpose(c: *mut c_void, a: *mut c_void) -> *mut c_void;
     pub fn ink_repeat(c: *mut c_void, a: *mut c_void, b: *mut c_void) -> *mut c_void;
-    pub fn ink_pad(c: *mut c_void, a: *mut c_void, p0: c_int, p1: c_int, p2: c_int, p3: c_int) -> *mut c_void;
+    pub fn ink_pad(
+        c: *mut c_void,
+        a: *mut c_void,
+        p0: c_int,
+        p1: c_int,
+        p2: c_int,
+        p3: c_int,
+    ) -> *mut c_void;
     pub fn ink_fill(c: *mut c_void, a: *mut c_void, v: f32) -> *mut c_void;
     pub fn ink_sum_rows(c: *mut c_void, a: *mut c_void) -> *mut c_void;
     pub fn ink_cast(c: *mut c_void, a: *mut c_void, ty: c_int) -> *mut c_void;
     pub fn ink_dequant(ty: c_int, src: *const c_void, dst: *mut f32, nelems: i64) -> c_int;
-    pub fn ink_flash_attn_ext(c: *mut c_void, q: *mut c_void, k: *mut c_void, v: *mut c_void, mask: *mut c_void, scale: f32, mb: f32, lsc: f32) -> *mut c_void;
+    pub fn ink_flash_attn_ext(
+        c: *mut c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+        mask: *mut c_void,
+        scale: f32,
+        mb: f32,
+        lsc: f32,
+    ) -> *mut c_void;
     pub fn ink_flash_attn_ext_add_sinks(t: *mut c_void, sinks: *mut c_void);
     pub fn ink_flash_attn_ext_set_n_kv_max(t: *mut c_void, n: i32);
-    pub fn ink_mul_mat_id(c: *mut c_void, as_: *mut c_void, b: *mut c_void, ids: *mut c_void) -> *mut c_void;
+    pub fn ink_mul_mat_id(
+        c: *mut c_void,
+        as_: *mut c_void,
+        b: *mut c_void,
+        ids: *mut c_void,
+    ) -> *mut c_void;
     pub fn ink_argsort_top_k(c: *mut c_void, a: *mut c_void, k: c_int) -> *mut c_void;
-    pub fn ink_set_rows(c: *mut c_void, a: *mut c_void, b: *mut c_void, idx: *mut c_void) -> *mut c_void;
+    pub fn ink_set_rows(
+        c: *mut c_void,
+        a: *mut c_void,
+        b: *mut c_void,
+        idx: *mut c_void,
+    ) -> *mut c_void;
     pub fn ink_cpy(c: *mut c_void, a: *mut c_void, b: *mut c_void) -> *mut c_void;
     pub fn ink_dup(c: *mut c_void, a: *mut c_void) -> *mut c_void;
     pub fn ink_softplus(c: *mut c_void, a: *mut c_void) -> *mut c_void;
     pub fn ink_gelu_quick(c: *mut c_void, a: *mut c_void) -> *mut c_void;
-    pub fn ink_add_id(c: *mut c_void, a: *mut c_void, b: *mut c_void, ids: *mut c_void) -> *mut c_void;
+    pub fn ink_add_id(
+        c: *mut c_void,
+        a: *mut c_void,
+        b: *mut c_void,
+        ids: *mut c_void,
+    ) -> *mut c_void;
     pub fn ink_cuda_stream() -> *mut c_void;
     pub fn ink_backend_cuda(dev: c_int) -> *mut c_void;
     pub fn ink_backend_cpu(threads: c_int) -> *mut c_void;
-    pub fn ink_sched_new(backends: *mut *mut c_void, bufts: *mut *mut c_void, n: c_int, graph_size: usize) -> *mut c_void;
+    pub fn ink_sched_new(
+        backends: *mut *mut c_void,
+        bufts: *mut *mut c_void,
+        n: c_int,
+        graph_size: usize,
+    ) -> *mut c_void;
     pub fn ink_sched_free(s: *mut c_void);
-    pub fn ink_custom_4d(c: *mut c_void, ty: i32, ne0: i64, ne1: i64, ne2: i64, ne3: i64, args: *mut *mut c_void, n_args: i32, fun: usize, userdata: *mut c_void) -> *mut c_void;
+    pub fn ink_custom_4d(
+        c: *mut c_void,
+        ty: i32,
+        ne0: i64,
+        ne1: i64,
+        ne2: i64,
+        ne3: i64,
+        args: *mut *mut c_void,
+        n_args: i32,
+        fun: usize,
+        userdata: *mut c_void,
+    ) -> *mut c_void;
     pub fn ink_tensor_data(t: *mut c_void) -> *mut c_void;
     pub fn ink_tensor_src(t: *mut c_void, i: i32) -> *mut c_void;
     pub fn ink_tensor_ne(t: *mut c_void, i: i32) -> i64;
@@ -111,6 +206,16 @@ extern "C" {
     pub fn ink_tensor_nbytes(t: *mut c_void) -> usize;
     pub fn ink_ne(t: *mut c_void, i: c_int) -> i64;
     pub fn ink_nb(t: *mut c_void, i: c_int) -> i64;
+    pub fn ink_grammar_init(
+        grammar: *const c_char,
+        n_tokens: i32,
+        cp_flat: *const u32,
+        cp_offsets: *const usize,
+    ) -> *mut c_void;
+    pub fn ink_grammar_free(h: *mut c_void);
+    pub fn ink_grammar_valid_mask(h: *mut c_void, mask: *mut u8, n_tokens: i32);
+    pub fn ink_grammar_accept_token(h: *mut c_void, token_id: i32);
+    pub fn ink_grammar_is_done(h: *mut c_void) -> c_int;
 }
 
 /// Custom op: callback `fun(dst, ith, nth, userdata)` runs on the CPU
@@ -120,8 +225,28 @@ extern "C" {
 /// `fun` must be a valid `extern "C" fn` address; `userdata` must stay
 /// valid for the op's lifetime.
 #[expect(clippy::cast_possible_wrap, reason = "dims < i64::MAX")]
-pub unsafe fn custom_4d(c: *mut c_void, ty: i32, ne: [i64; 4], args: &mut [*mut c_void], fun: usize, userdata: *mut c_void) -> *mut c_void {
-    unsafe { ink_custom_4d(c, ty, ne[0], ne[1], ne[2], ne[3], args.as_mut_ptr(), args.len() as i32, fun, userdata) }
+pub unsafe fn custom_4d(
+    c: *mut c_void,
+    ty: i32,
+    ne: [i64; 4],
+    args: &mut [*mut c_void],
+    fun: usize,
+    userdata: *mut c_void,
+) -> *mut c_void {
+    unsafe {
+        ink_custom_4d(
+            c,
+            ty,
+            ne[0],
+            ne[1],
+            ne[2],
+            ne[3],
+            args.as_mut_ptr(),
+            args.len() as i32,
+            fun,
+            userdata,
+        )
+    }
 }
 
 /// Raw `data` pointer of a tensor (host-side view).

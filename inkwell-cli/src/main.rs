@@ -3,6 +3,7 @@
 mod chat_template;
 mod cli_ui;
 mod engine;
+mod inkling_tool_calls;
 mod models;
 mod server;
 mod update;
@@ -93,19 +94,31 @@ fn set_loopcd_env(flag: &str, value: &str) -> Result<(), String> {
         "--loopcd" => {
             let mode = value.trim().to_ascii_lowercase();
             match mode.as_str() {
-                "off" | "hidden" | "logits" | "adaptive" => std::env::set_var("INKWELL_LOOPCD_MODE", mode),
-                _ => return Err(format!("invalid loopcd mode: {value}; expected off|hidden|logits|adaptive")),
+                "off" | "hidden" | "logits" | "adaptive" => {
+                    std::env::set_var("INKWELL_LOOPCD_MODE", mode)
+                }
+                _ => {
+                    return Err(format!(
+                        "invalid loopcd mode: {value}; expected off|hidden|logits|adaptive"
+                    ))
+                }
             }
         }
         "--loopcd-omega" => {
-            let omega: f32 = value.parse().map_err(|_| format!("invalid loopcd omega: {value}"))?;
+            let omega: f32 = value
+                .parse()
+                .map_err(|_| format!("invalid loopcd omega: {value}"))?;
             if !omega.is_finite() {
-                return Err(format!("invalid loopcd omega: {value}; expected a finite float"));
+                return Err(format!(
+                    "invalid loopcd omega: {value}; expected a finite float"
+                ));
             }
             std::env::set_var("INKWELL_LOOPCD_OMEGA", value);
         }
         "--loopcd-ref" => {
-            value.parse::<usize>().map_err(|_| format!("invalid loopcd ref: {value}"))?;
+            value
+                .parse::<usize>()
+                .map_err(|_| format!("invalid loopcd ref: {value}"))?;
             std::env::set_var("INKWELL_LOOPCD_REF", value);
         }
         _ => unreachable!("unknown loopcd flag"),
@@ -130,7 +143,9 @@ fn env_dev_enabled() -> bool {
                 .map(|h| std::path::PathBuf::from(h).join(".config/inkwell/config.toml"))
         });
     let Some(path) = cfg_path else { return false };
-    let Ok(contents) = std::fs::read_to_string(path) else { return false };
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return false;
+    };
     for raw in contents.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if let Some((k, v)) = line.split_once('=') {
@@ -226,7 +241,10 @@ fn interactive_launcher_inner(dev_mode: bool) -> Result<(), String> {
     let mut warm: Option<(String, engine::Engine)> = None;
 
     loop {
-        println!("\n{b}{c}inkwell {}{r}  {d}EXL3 inference engine{r}\n", env!("CARGO_PKG_VERSION"));
+        println!(
+            "\n{b}{c}inkwell {}{r}  {d}EXL3 inference engine{r}\n",
+            env!("CARGO_PKG_VERSION")
+        );
         println!("  {c}[1]{r} {b}serve{r}    {d}OpenAI-compatible HTTP/SSE server (http://127.0.0.1:8080/v1){r}");
         println!("  {c}[2]{r} {b}chat{r}     {d}Interactive multi-turn terminal chat{r}");
         println!("  {c}[3]{r} {b}models{r}   {d}List local EXL3 models & Hugging Face presets{r}");
@@ -288,10 +306,7 @@ fn interactive_launcher_inner(dev_mode: bool) -> Result<(), String> {
     }
 }
 
-fn parse_serve_and_run(
-    mut args: std::vec::IntoIter<String>,
-    dev_flag: bool,
-) -> Result<(), String> {
+fn parse_serve_and_run(mut args: std::vec::IntoIter<String>, dev_flag: bool) -> Result<(), String> {
     let mut model: Option<String> = None;
     let mut verbose = dev_flag || env_dev_enabled();
     let mut opts = server::ServeOpts {
@@ -454,8 +469,9 @@ fn main() {
             return;
         }
         "chat" => {
-            let res = parse_cli_opts(args, "chat", dev_flag)
-                .and_then(|chat_opts| run_on_big_stack(move || cli_ui::run_chat(&chat_opts).map(|_| ())));
+            let res = parse_cli_opts(args, "chat", dev_flag).and_then(|chat_opts| {
+                run_on_big_stack(move || cli_ui::run_chat(&chat_opts).map(|_| ()))
+            });
             if let Err(e) = res {
                 if e != "cancelled" {
                     eprintln!("error: {e}");
@@ -540,7 +556,9 @@ fn main() {
         let text = std::fs::read_to_string(input).expect("read prompt text");
         let ids = load_tok(g.as_ref(), &path).encode(&text);
         let mut bytes = Vec::with_capacity(ids.len() * 4);
-        for id in ids { bytes.extend_from_slice(&id.to_le_bytes()); }
+        for id in ids {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
         std::fs::write(output, bytes).expect("write prompt ids");
         return;
     }
@@ -548,7 +566,9 @@ fn main() {
         let input = args.next().expect("--decode-file <ids> <text>");
         let output = args.next().expect("--decode-file <ids> <text>");
         let ids = read_ids_file(std::ffi::OsStr::new(&input));
-        let text = load_tok(g.as_ref(), &path).decode(&ids).expect("decode ids");
+        let text = load_tok(g.as_ref(), &path)
+            .decode(&ids)
+            .expect("decode ids");
         std::fs::write(output, text).expect("write prompt text");
         return;
     }
@@ -628,26 +648,54 @@ fn bench_tok(tok: &Tokenizer, iters: u32) {
     let text = "The quick brown fox jumps over the lazy dog. 42 + 17 = 59. def main():\n    print('hello world') # comment\n";
     let t = Instant::now();
     let mut n = 0;
-    for _ in 0..iters { n += tok.encode(text).len(); }
+    for _ in 0..iters {
+        n += tok.encode(text).len();
+    }
     let d = t.elapsed();
-    println!("encode: {} chars -> {} toks/iter, {:?} total, {:.0} tok/s", text.len(), n/(iters.max(1) as usize), d, n as f64/d.as_secs_f64());
+    println!(
+        "encode: {} chars -> {} toks/iter, {:?} total, {:.0} tok/s",
+        text.len(),
+        n / (iters.max(1) as usize),
+        d,
+        n as f64 / d.as_secs_f64()
+    );
     let ids = tok.encode(text);
     let t = Instant::now();
-    for _ in 0..iters { std::hint::black_box(tok.decode(&ids).expect("d")); }
+    for _ in 0..iters {
+        std::hint::black_box(tok.decode(&ids).expect("d"));
+    }
     let d = t.elapsed();
-    println!("decode: {:?} total, {:.0} tok/s", d, (iters as usize*ids.len()) as f64/d.as_secs_f64());
+    println!(
+        "decode: {:?} total, {:.0} tok/s",
+        d,
+        (iters as usize * ids.len()) as f64 / d.as_secs_f64()
+    );
 }
 
 use inkwell_kv::{KvPlan, KvType, Share};
 fn dump_kv(cfg: &inkwell_core::InklingConfig) {
-    println!("{:>10} {:>6} {:>7} {:>8} {:>10} {:>10} {:>6}", "ctx", "kv", "loop", "arenas", "swa MiB", "full MiB", "total");
+    println!(
+        "{:>10} {:>6} {:>7} {:>8} {:>10} {:>10} {:>6}",
+        "ctx", "kv", "loop", "arenas", "swa MiB", "full MiB", "total"
+    );
     for ctx in [4_096usize, 32_768, 131_072, 262_144] {
         for (ty, tn) in [(KvType::F8E4m3, "fp8"), (KvType::Bf16, "bf16")] {
             for share in [Share::PerPass, Share::LoopShared] {
                 let p = KvPlan::new(cfg, ctx, ty, share);
-                println!("{:>10} {:>6} {:>7} {:>8} {:>10} {:>10} {:>6}",
-                    ctx, tn, if share == Share::LoopShared {"shared"} else {"passes"}, p.arenas.len(),
-                    p.swa_bytes()/1_048_576, p.full_bytes()/1_048_576, p.total_bytes()/1_048_576);
+                println!(
+                    "{:>10} {:>6} {:>7} {:>8} {:>10} {:>10} {:>6}",
+                    ctx,
+                    tn,
+                    if share == Share::LoopShared {
+                        "shared"
+                    } else {
+                        "passes"
+                    },
+                    p.arenas.len(),
+                    p.swa_bytes() / 1_048_576,
+                    p.full_bytes() / 1_048_576,
+                    p.total_bytes() / 1_048_576
+                );
             }
         }
     }
@@ -658,7 +706,12 @@ fn dump_kv(cfg: &inkwell_core::InklingConfig) {
 fn dump_model(g: &'static inkwell_gguf::GgufFile) {
     let m = inkwell_model::ModelWeights::from_gguf(g).expect("model");
     println!("layers: {} | global ok", m.layers.len());
-    println!("total: {} MiB | experts: {} MiB ({:.1}%)", m.total_bytes()/1_048_576, m.expert_bytes()/1_048_576, 100.0 * m.expert_bytes() as f64 / m.total_bytes() as f64);
+    println!(
+        "total: {} MiB | experts: {} MiB ({:.1}%)",
+        m.total_bytes() / 1_048_576,
+        m.expert_bytes() / 1_048_576,
+        100.0 * m.expert_bytes() as f64 / m.total_bytes() as f64
+    );
 }
 
 /// Simulated decode through the pager: each layer picks 8 experts,
@@ -668,40 +721,69 @@ fn dump_model(g: &'static inkwell_gguf::GgufFile) {
 const RHO: u64 = 55; // % chance an expert repeats from previous token
 const N_TOK: u64 = 300;
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "simulation counters bounded below u32::MAX / f64 mantissa")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "simulation counters bounded below u32::MAX / f64 mantissa"
+)]
 fn bench_pager(g: &inkwell_gguf::GgufFile, cfg: &inkwell_core::InklingConfig) {
     use inkwell_model::ModelWeights;
     use inkwell_pager::{ExpertLayout, Pager};
 
     let m = ModelWeights::from_gguf(g).expect("model");
-    let bytes_per_expert: Vec<usize> = m.layers.iter().map(|l| {
-        let expert_bytes: usize = l.tensors.iter().zip(&l.names)
-            .filter(|(_, n)| n.contains("exps"))
-            .map(|(t, _)| t.nbytes as usize).sum();
-        expert_bytes / cfg.n_expert as usize
-    }).collect();
+    let bytes_per_expert: Vec<usize> = m
+        .layers
+        .iter()
+        .map(|l| {
+            let expert_bytes: usize = l
+                .tensors
+                .iter()
+                .zip(&l.names)
+                .filter(|(_, n)| n.contains("exps"))
+                .map(|(t, _)| t.nbytes as usize)
+                .sum();
+            expert_bytes / cfg.n_expert as usize
+        })
+        .collect();
     let layout = ExpertLayout {
         bytes_per_expert: bytes_per_expert.clone(),
         n_expert: cfg.n_expert as usize,
         n_expert_used: cfg.n_expert_used as usize,
     };
     let slot_kb = layout.slot_bytes() / 1024;
-    let per_token: usize = (0..cfg.loop_start).chain((0..cfg.n_loop).flat_map(|_| cfg.loop_start..cfg.loop_end)).chain(cfg.loop_end..cfg.n_layer)
-        .map(|l| bytes_per_expert[l as usize] * cfg.n_expert_used as usize).sum();
-    println!("expert size/layer: min {} KiB, max {} KiB | expert reads/token (44 visits x8): {} MiB",
-        bytes_per_expert.iter().min().copied().unwrap_or(0)/1024, slot_kb, per_token / 1_048_576);
+    let per_token: usize = (0..cfg.loop_start)
+        .chain((0..cfg.n_loop).flat_map(|_| cfg.loop_start..cfg.loop_end))
+        .chain(cfg.loop_end..cfg.n_layer)
+        .map(|l| bytes_per_expert[l as usize] * cfg.n_expert_used as usize)
+        .sum();
+    println!(
+        "expert size/layer: min {} KiB, max {} KiB | expert reads/token (44 visits x8): {} MiB",
+        bytes_per_expert.iter().min().copied().unwrap_or(0) / 1024,
+        slot_kb,
+        per_token / 1_048_576
+    );
 
     // cheap deterministic "rng"
     let mut seed = 0x243f_6a88_85a3_08d3_u64;
-    let mut rng = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    let mut rng = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
 
-    println!("{:>10} {:>8} {:>10} {:>12} {:>12}", "cache MiB", "slots", "hit %", "stream MB/tok", "t/s ceiling");
+    println!(
+        "{:>10} {:>8} {:>10} {:>12} {:>12}",
+        "cache MiB", "slots", "hit %", "stream MB/tok", "t/s ceiling"
+    );
     for cache_mib in [256usize, 512, 1024, 2048, 3850] {
         let mut p = Pager::new(layout.clone(), cfg.n_layer as usize, cache_mib * 1_048_576);
         let mut prev: Vec<Vec<u32>> = vec![Vec::new(); cfg.n_layer as usize];
         let mut streamed = 0u64;
         let mut order: Vec<u32> = (0..cfg.loop_start).collect();
-        for _ in 0..cfg.n_loop { order.extend(cfg.loop_start..cfg.loop_end); }
+        for _ in 0..cfg.n_loop {
+            order.extend(cfg.loop_start..cfg.loop_end);
+        }
         order.extend(cfg.loop_end..cfg.n_layer);
         for _ in 0..N_TOK {
             for &l in &order {
@@ -709,7 +791,11 @@ fn bench_pager(g: &inkwell_gguf::GgufFile, cfg: &inkwell_core::InklingConfig) {
                 let mut sel = Vec::with_capacity(8);
                 for k in 0..8u32 {
                     let keep = k < prev[l].len() as u32 && rng() % 100 < RHO;
-                    sel.push(if keep { prev[l][k as usize] } else { (rng() % 128) as u32 });
+                    sel.push(if keep {
+                        prev[l][k as usize]
+                    } else {
+                        (rng() % 128) as u32
+                    });
                 }
                 // draft-window prefetch: predict with prev_sel, 4 MiB budget
                 let mut budget = 4 * 1_048_576usize;
@@ -725,8 +811,14 @@ fn bench_pager(g: &inkwell_gguf::GgufFile, cfg: &inkwell_core::InklingConfig) {
         }
         let hits = p.hits as f64 / (p.hits + p.misses) as f64 * 100.0;
         let mb_tok = streamed as f64 / N_TOK as f64 / 1_048_576.0;
-        println!("{:>10} {:>8} {:>10.1} {:>12.2} {:>12.1}",
-            cache_mib, p.n_slots(), hits, mb_tok, 10_000.0 / mb_tok);
+        println!(
+            "{:>10} {:>8} {:>10.1} {:>12.2} {:>12.1}",
+            cache_mib,
+            p.n_slots(),
+            hits,
+            mb_tok,
+            10_000.0 / mb_tok
+        );
     }
 }
 
@@ -735,22 +827,48 @@ fn sample_bench(cfg: &inkwell_core::InklingConfig) {
     use inkwell_sampler::{Rng, Sampler};
     use std::time::Instant;
     let nv = cfg.vocab as usize;
-    let logits: Vec<f32> = (0..nv).map(|i| ((i * 2_654_435_761) % 1000) as f32 / 1000.0).collect();
+    let logits: Vec<f32> = (0..nv)
+        .map(|i| ((i * 2_654_435_761) % 1000) as f32 / 1000.0)
+        .collect();
     let mut rng = Rng::new(42);
-    let smp = Sampler { top_k: 40, top_p: 0.95, min_p: 0.05, temperature: 0.8 };
+    let smp = Sampler {
+        top_k: 40,
+        top_p: 0.95,
+        min_p: 0.05,
+        temperature: 0.8,
+    };
     // warmup
     let mut acc = 0u64;
-    for _ in 0..1000 { acc += u64::from(smp.sample(&logits, &mut rng)); }
+    for _ in 0..1000 {
+        acc += u64::from(smp.sample(&logits, &mut rng));
+    }
     let t = Instant::now();
     let iters = 10_000;
-    for _ in 0..iters { acc += u64::from(smp.sample(&logits, &mut rng)); }
+    for _ in 0..iters {
+        acc += u64::from(smp.sample(&logits, &mut rng));
+    }
     let d = t.elapsed();
-    println!("sample(topk40,topp.95,minp.05,temp.8) x{} over {} vocab: {:?}/sample ({:.0}/s) [{}]",
-        iters, nv, d / u32::try_from(iters).unwrap_or(1), f64::from(iters) / d.as_secs_f64(), acc % 97);
-    let g = Sampler { temperature: 0.0, ..Sampler::default() };
+    println!(
+        "sample(topk40,topp.95,minp.05,temp.8) x{} over {} vocab: {:?}/sample ({:.0}/s) [{}]",
+        iters,
+        nv,
+        d / u32::try_from(iters).unwrap_or(1),
+        f64::from(iters) / d.as_secs_f64(),
+        acc % 97
+    );
+    let g = Sampler {
+        temperature: 0.0,
+        ..Sampler::default()
+    };
     let t = Instant::now();
-    for _ in 0..iters { acc += u64::from(g.sample(&logits, &mut rng)); }
-    println!("greedy x{}: {:?}/sample [{acc}]", iters, t.elapsed() / u32::try_from(iters).unwrap_or(1));
+    for _ in 0..iters {
+        acc += u64::from(g.sample(&logits, &mut rng));
+    }
+    println!(
+        "greedy x{}: {:?}/sample [{acc}]",
+        iters,
+        t.elapsed() / u32::try_from(iters).unwrap_or(1)
+    );
 }
 
 fn dump_graph(cfg: &inkwell_core::InklingConfig) {
@@ -766,25 +884,39 @@ fn dump_graph(cfg: &inkwell_core::InklingConfig) {
     println!("visits: {} | ops total: {}", sched.visits.len(), total);
     let mut h: Vec<_> = hist.into_iter().collect();
     h.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    for (n, c) in h { println!("  {n:>14}: {c}"); }
-    println!("per-visit ops: min {} max {}",
+    for (n, c) in h {
+        println!("  {n:>14}: {c}");
+    }
+    println!(
+        "per-visit ops: min {} max {}",
         sched.visits.iter().map(|v| v.ops.len()).min().unwrap_or(0),
-        sched.visits.iter().map(|v| v.ops.len()).max().unwrap_or(0));
+        sched.visits.iter().map(|v| v.ops.len()).max().unwrap_or(0)
+    );
 }
 
 fn op_name(op: &inkwell_graph::Op) -> &'static str {
-    use inkwell_graph::Op::{Attn, Clip, DepthMix, Embed, GateMul, Head, LoopControl,
-        LoopMessage, MoeExperts, MoeRoute, Norm, Proj, PushBlock, RelBiasTable,
-        Residual, ShortConv, TauScale, VNorm};
+    use inkwell_graph::Op::{
+        Attn, Clip, DepthMix, Embed, GateMul, Head, LoopControl, LoopMessage, MoeExperts, MoeRoute,
+        Norm, Proj, PushBlock, RelBiasTable, Residual, ShortConv, TauScale, VNorm,
+    };
     match op {
-        Embed => "embed", LoopControl { .. } => "loop_ctrl",
-        DepthMix { .. } => "depth_mix", Norm { .. } => "norm", VNorm => "vnorm",
-        Proj { .. } => "proj", Clip { .. } => "clip",
-        ShortConv { .. } => "shortconv", TauScale => "tau",
-        RelBiasTable => "rel_bias", Attn { .. } => "attn",
-        GateMul { .. } => "gate", PushBlock => "push_blk",
-        Residual => "residual", MoeRoute => "moe_route",
-        MoeExperts => "moe_exps", LoopMessage => "loop_msg",
+        Embed => "embed",
+        LoopControl { .. } => "loop_ctrl",
+        DepthMix { .. } => "depth_mix",
+        Norm { .. } => "norm",
+        VNorm => "vnorm",
+        Proj { .. } => "proj",
+        Clip { .. } => "clip",
+        ShortConv { .. } => "shortconv",
+        TauScale => "tau",
+        RelBiasTable => "rel_bias",
+        Attn { .. } => "attn",
+        GateMul { .. } => "gate",
+        PushBlock => "push_blk",
+        Residual => "residual",
+        MoeRoute => "moe_route",
+        MoeExperts => "moe_exps",
+        LoopMessage => "loop_msg",
         Head => "head",
     }
 }
@@ -793,7 +925,10 @@ fn op_name(op: &inkwell_graph::Op) -> &'static str {
 /// acceptance, crossed with the pager's stream/token.
 fn bench_spec() {
     const OVERLAP: f64 = 1.3;
-    println!("{:>14} {:>14} {:>14} {:>12}", "draft k", "acc/round", "tok/read", "t/s proj");
+    println!(
+        "{:>14} {:>14} {:>14} {:>12}",
+        "draft k", "acc/round", "tok/read", "t/s proj"
+    );
     // one weight read per round covers the whole draft (union of
     // expert selections ~1.3x a single pass at 63% pager hit ~325 MiB)
     for (k, acc) in [(4u32, 1.6f64), (4, 2.0), (8, 2.5), (8, 3.2), (8, 4.0)] {
@@ -805,8 +940,11 @@ fn bench_spec() {
 
 /// End-to-end decode: encode prompt tokens one at a time, then generate.
 fn read_ids_file(path: &std::ffi::OsStr) -> Vec<u32> {
-    std::fs::read(path).expect("read token id file")
-        .chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().expect("u32"))).collect()
+    std::fs::read(path)
+        .expect("read token id file")
+        .chunks_exact(4)
+        .map(|x| u32::from_le_bytes(x.try_into().expect("u32")))
+        .collect()
 }
 
 fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfig, path: &str) {
@@ -822,11 +960,15 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         }
     };
     let max_ctx: i64 = std::env::var("INKWELL_MAX_CTX")
-        .ok().and_then(|v| v.parse().ok()).unwrap_or(8192);
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8192);
     let mut r = if std::path::Path::new(path).is_dir() {
         let repo = {
             let _g = inkwell_run::prof::guard("strepo_open");
-            Box::leak(Box::new(inkwell_st::StRepo::open(std::path::Path::new(path)).expect("st repo")))
+            Box::leak(Box::new(
+                inkwell_st::StRepo::open(std::path::Path::new(path)).expect("st repo"),
+            ))
         };
         inkwell_run::prof::mark("strepo_done");
         Runner::load_st(repo, cfg, max_ctx)
@@ -839,7 +981,9 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
     let ids = if let Ok(path) = std::env::var("INKWELL_PROMPT_IDS") {
         read_ids_file(std::ffi::OsStr::new(&path))
     } else {
-        tok.encode(&std::env::var("INKWELL_PROMPT").unwrap_or_else(|_| "The capital of France is".into()))
+        tok.encode(
+            &std::env::var("INKWELL_PROMPT").unwrap_or_else(|_| "The capital of France is".into()),
+        )
     };
     // upstream adds no BOS for this model (add_bos=false)
     let t0 = Instant::now();
@@ -851,8 +995,12 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         eprintln!("state loaded; skipped encode of {} tok", ids.len() - 1);
     } else {
         let prompt = &ids[..ids.len() - 1];
-        let prefill_min = std::env::var("INKWELL_PREFILL_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-        let use_prefill = prompt.len() >= prefill_min && std::env::var_os("INKWELL_NO_PREFILL").is_none();
+        let prefill_min = std::env::var("INKWELL_PREFILL_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16);
+        let use_prefill =
+            prompt.len() >= prefill_min && std::env::var_os("INKWELL_NO_PREFILL").is_none();
         if use_prefill {
             let _ = r.prefill_chunked(prompt, 0);
             pos = prompt.len() as i64;
@@ -863,9 +1011,16 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
                 r.step_prompt_state(id, pos);
                 pos += 1;
             }
-            if !use_prefill { eprintln!("prompt lm_head/logits skipped for non-final encode rows"); }
+            if !use_prefill {
+                eprintln!("prompt lm_head/logits skipped for non-final encode rows");
+            }
         }
-        eprintln!("encode {} tok in {:?} ({})", prompt.len(), t0.elapsed(), if use_prefill {"chunked"} else {"serial"});
+        eprintln!(
+            "encode {} tok in {:?} ({})",
+            prompt.len(),
+            t0.elapsed(),
+            if use_prefill { "chunked" } else { "serial" }
+        );
         r.clear_step_cache();
     }
     if let Some(state) = std::env::var_os("INKWELL_STATE_SAVE") {
@@ -876,12 +1031,19 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
     let mut t1 = Instant::now();
     let mut id = ids[ids.len() - 1];
     let mut gen_ids = Vec::new();
-    let n_gen: usize = std::env::var("INKWELL_GENS").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+    let n_gen: usize = std::env::var("INKWELL_GENS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
     // INKWELL_FORCE_IDS=<u32le file>: teacher-force this generated-token sequence.
     // Row 0 is produced from the final prompt token; force[0] is then fed at row 1.
     let force_ids = std::env::var_os("INKWELL_FORCE_IDS").map(|p| read_ids_file(&p));
     if let Some(f) = &force_ids {
-        assert!(f.len() >= n_gen, "INKWELL_FORCE_IDS has {} tokens, need {n_gen}", f.len());
+        assert!(
+            f.len() >= n_gen,
+            "INKWELL_FORCE_IDS has {} tokens, need {n_gen}",
+            f.len()
+        );
     }
     // INKWELL_VTEST8: after every serial step, replay the 8 tokens just
     // processed as one step_block (conv state snapshotted 8 steps back) and
@@ -900,13 +1062,18 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
     // Optional cache-warming generation rows: they execute normally but are
     // excluded from the final decode timing. This matters for state-reload
     // benchmarks because snapshots do not serialize expert-cache contents.
-    let warm_gen: usize = std::env::var("INKWELL_WARM_GENS").ok()
-        .and_then(|v| v.parse().ok()).unwrap_or(0).min(n_gen);
+    let warm_gen: usize = std::env::var("INKWELL_WARM_GENS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        .min(n_gen);
     let dump_logits = logit_dump.is_some();
     // INKWELL_BTEST8: run one 8-token block at the current position and dump
     // its rows. Inputs are the final prompt token followed by force[0..7].
     if std::env::var_os("INKWELL_BTEST8").is_some() {
-        let f = force_ids.as_ref().expect("INKWELL_BTEST8 needs INKWELL_FORCE_IDS");
+        let f = force_ids
+            .as_ref()
+            .expect("INKWELL_BTEST8 needs INKWELL_FORCE_IDS");
         assert!(f.len() >= 7, "INKWELL_BTEST8 needs at least 7 forced ids");
         let mut blk = [0u32; 8];
         blk[0] = id;
@@ -916,46 +1083,78 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         if let Some(f) = &mut logit_dump {
             use std::io::Write as _;
             for j in 0..8 {
-                f.write_all(&(nv as u32).to_le_bytes()).expect("logit dump write");
-                for x in &vl[j * nv..(j + 1) * nv] { f.write_all(&x.to_le_bytes()).expect("logit dump write"); }
+                f.write_all(&(nv as u32).to_le_bytes())
+                    .expect("logit dump write");
+                for x in &vl[j * nv..(j + 1) * nv] {
+                    f.write_all(&x.to_le_bytes()).expect("logit dump write");
+                }
             }
         }
         eprintln!("BTEST8 base={pos} rows=8");
         return;
     }
     for g in 0..n_gen {
-        if g == warm_gen { t1 = Instant::now(); }
-        if vtest8 { hist_snaps.push_back(r.snapshot_conv()); }
+        if g == warm_gen {
+            t1 = Instant::now();
+        }
+        if vtest8 {
+            hist_snaps.push_back(r.snapshot_conv());
+        }
         let ts = Instant::now();
         let (best, fed_id);
         if stepdbg || dump_logits {
             logits = r.step(id, pos);
-            if stepdbg { eprintln!("stepwall={:.1}ms", ts.elapsed().as_secs_f64()*1e3); }
+            if stepdbg {
+                eprintln!("stepwall={:.1}ms", ts.elapsed().as_secs_f64() * 1e3);
+            }
             let ta = Instant::now();
-            best = logits.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            best = logits
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
             fed_id = id;
             if let Some(f) = &mut logit_dump {
                 use std::io::Write as _;
-                f.write_all(&(logits.len() as u32).to_le_bytes()).expect("logit dump write");
-                for x in &logits { f.write_all(&x.to_le_bytes()).expect("logit dump write"); }
+                f.write_all(&(logits.len() as u32).to_le_bytes())
+                    .expect("logit dump write");
+                for x in &logits {
+                    f.write_all(&x.to_le_bytes()).expect("logit dump write");
+                }
             }
             if stepdbg {
-                if g == 0 { eprintln!("gen0-logits sum={:.5} first3={:?}", logits.iter().sum::<f32>(), &logits[..3]); }
+                if g == 0 {
+                    eprintln!(
+                        "gen0-logits sum={:.5} first3={:?}",
+                        logits.iter().sum::<f32>(),
+                        &logits[..3]
+                    );
+                }
                 eprintln!("gen {g}: id={id} next={best} top5={:?}", top(&logits, 5));
-                eprintln!("poststep={:.1}ms", ta.elapsed().as_secs_f64()*1e3);
+                eprintln!("poststep={:.1}ms", ta.elapsed().as_secs_f64() * 1e3);
             }
         } else {
             best = r.step_id(id, pos) as usize;
             fed_id = id;
         }
         pos += 1;
-        if g == 0 { inkwell_run::prof::mark("gen0_step_done"); }
-        id = if let Some(f) = &force_ids { f[g] } else { best as u32 };
+        if g == 0 {
+            inkwell_run::prof::mark("gen0_step_done");
+        }
+        id = if let Some(f) = &force_ids {
+            f[g]
+        } else {
+            best as u32
+        };
         gen_ids.push(id);
         if vtest8 {
             fed.push(fed_id);
             hist_logits.push_back(logits.clone());
-            if hist_snaps.len() > 8 { hist_snaps.pop_front(); hist_logits.pop_front(); }
+            if hist_snaps.len() > 8 {
+                hist_snaps.pop_front();
+                hist_logits.pop_front();
+            }
             if hist_snaps.len() == 8 {
                 // steps g-7..g fed fed[g-7..=g] at pos-8..pos-1
                 let mut blk = [0u32; 8];
@@ -971,9 +1170,21 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
                 for j in 0..8 {
                     let row = &vl[j * nv..(j + 1) * nv];
                     let ser = &hist_logits[j];
-                    let d: f32 = row.iter().zip(ser.iter()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                    let (ba, _) = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
-                    let (sa, _) = ser.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+                    let d: f32 = row
+                        .iter()
+                        .zip(ser.iter())
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0, f32::max);
+                    let (ba, _) = row
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap();
+                    let (sa, _) = ser
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap();
                     // serial top1-top2 margin: a flip inside it is fp noise
                     let t2 = top(ser, 2);
                     let margin = t2[0].1 - t2[1].1;
@@ -982,18 +1193,25 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
                         vt8_bad += 1;
                         eprintln!("VTEST8 MISMATCH g={g} base={base} j={j} block={ba} serial={sa} serial_margin={margin:.4} maxd={d:.5}");
                     }
-                    line.push_str(&format!(" j{j}:{} d={d:.1e}", if ba == sa { "ok" } else { "BAD" }));
+                    line.push_str(&format!(
+                        " j{j}:{} d={d:.1e}",
+                        if ba == sa { "ok" } else { "BAD" }
+                    ));
                 }
                 eprintln!("VTEST8 g={g} base={base} blk={msb:.0}ms{line}");
             }
         }
     }
-    if vtest8 { eprintln!("VTEST8 total: rows={vt8_rows} mismatches={vt8_bad}"); }
+    if vtest8 {
+        eprintln!("VTEST8 total: rows={vt8_rows} mismatches={vt8_bad}");
+    }
     let dec_t = t1.elapsed();
     if let Some(path) = std::env::var_os("INKWELL_GEN_IDS_DUMP") {
         use std::io::Write as _;
         let mut f = std::fs::File::create(path).expect("create generated ids dump");
-        for id in &gen_ids { f.write_all(&id.to_le_bytes()).expect("write generated id"); }
+        for id in &gen_ids {
+            f.write_all(&id.to_le_bytes()).expect("write generated id");
+        }
     }
     let text = tok
         .decode(&gen_ids)
@@ -1001,7 +1219,11 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
     eprintln!("generated text: {text:?}");
     eprintln!("decode 8 tok in {:?}", dec_t);
     if warm_gen > 0 {
-        eprintln!("decode_timed {} tok in {:.6}s", n_gen - warm_gen, dec_t.as_secs_f64());
+        eprintln!(
+            "decode_timed {} tok in {:.6}s",
+            n_gen - warm_gen,
+            dec_t.as_secs_f64()
+        );
     }
     inkwell_run::runner::stepprof_dump();
 
@@ -1020,9 +1242,21 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         let vl = r.step_block(&blk, pos);
         eprintln!("verify-8 in {:?}", t2.elapsed());
         let nv = logits0.len();
-        let d: f32 = vl[..nv].iter().zip(logits0.iter()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        let (b0, _) = vl[..nv].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
-        let (br, _) = logits0.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        let d: f32 = vl[..nv]
+            .iter()
+            .zip(logits0.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        let (b0, _) = vl[..nv]
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        let (br, _) = logits0
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
         eprintln!("verify row0: max|d|={d:.6} argmax={b0} vs step argmax={br}");
         // also dump row7-vs-row0 sanity: rows should diverge (different KV)
     }
@@ -1031,29 +1265,43 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         // DSpark draft: bootstrap feats via a throwaway block on `id` at pos,
         // then cycles of step_block(vtok) -> accept -> ctx_append -> propose.
         let blk0 = [id; 8];
-        let _ = r.step_block(&blk0, pos);  // creates block_feats
+        let _ = r.step_block(&blk0, pos); // creates block_feats
         r.rollback_conv(1);
-        let mut mtp = inkwell_run::draft::Mtp::new(path,
-            r.unembed_desc().expect("unembed"), r.block_feats_ptr(), max_ctx as usize);
+        let mut mtp = inkwell_run::draft::Mtp::new(
+            path,
+            r.unembed_desc().expect("unembed"),
+            r.block_feats_ptr(),
+            max_ctx as usize,
+        );
         // Prompt ctx: replay the prompt through step_block in NB-sized chunks so
         // draft ctx-K/V covers positions 0..pos (reference does this in prefill).
         {
             let t0p = Instant::now();
             // tokens for every committed position so far: prompt + serial gen
-            let toks: Vec<u32> = ids.iter().map(|&t| t as u32)
-                .chain(gen_ids.iter().copied()).collect();
+            let toks: Vec<u32> = ids
+                .iter()
+                .map(|&t| t as u32)
+                .chain(gen_ids.iter().copied())
+                .collect();
             let mut bases: Vec<i64> = Vec::new();
             let mut b: i64 = 0;
             let last_full = (toks.len() as i64) - 8; // need 8 real tokens per block
-            while b <= last_full { bases.push(b); b += 8; }
+            while b <= last_full {
+                bases.push(b);
+                b += 8;
+            }
             if !bases.is_empty() && *bases.last().unwrap() != last_full {
                 bases.push(last_full); // final overlapping chunk ends at pos-1
             }
             bases.dedup();
             for &bc in &bases {
-                if bc < 0 { continue; }
+                if bc < 0 {
+                    continue;
+                }
                 let mut blk = [0u32; 8];
-                for j in 0..8 { blk[j] = toks[(bc as usize) + j]; }
+                for j in 0..8 {
+                    blk[j] = toks[(bc as usize) + j];
+                }
                 eprintln!("ctx replay base={bc}");
                 let _ = r.step_block(&blk, bc);
                 inkwell_run::draft::dev_sync();
@@ -1062,7 +1310,11 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
                 inkwell_run::draft::dev_sync();
                 eprintln!("  ctx appended (sync ok)");
             }
-            eprintln!("prompt ctx replay: {} blocks in {:?}", bases.len(), t0p.elapsed());
+            eprintln!(
+                "prompt ctx replay: {} blocks in {:?}",
+                bases.len(),
+                t0p.elapsed()
+            );
         }
         // blk0 again: feats slab must hold rows for pos..pos+7 (replay overwrote it)
         let _ = r.step_block(&blk0, pos);
@@ -1074,22 +1326,29 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         let mut c = pos;
         let mut kp = 8usize;
         let mut vtok = mtp.propose(c, id, 0, &mut kp);
-        let target: usize = std::env::var("INKWELL_SPEC_GENS").ok()
-            .and_then(|v| v.parse().ok()).unwrap_or(32);
+        let target: usize = std::env::var("INKWELL_SPEC_GENS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32);
         let mut spec_ids: Vec<u32> = Vec::new();
         let (mut rounds, mut accepted) = (0u64, 0u64);
         let mut spec_rng: u64 = 0x243F6A8885A308D3;
         let t2 = Instant::now();
         while spec_ids.len() < target {
             let tv = Instant::now();
-            inkwell_run::moe::SPEC_NSLOTS.store((kp * 8) as i32, std::sync::atomic::Ordering::Relaxed);
+            inkwell_run::moe::SPEC_NSLOTS
+                .store((kp * 8) as i32, std::sync::atomic::Ordering::Relaxed);
             let vl = r.step_block(&vtok, c);
             let ms = tv.elapsed().as_secs_f64() * 1e3;
             let nv = vl.len() / 8;
             let mut verify = [0u32; 8];
             for j in 0..8 {
-                verify[j] = vl[j * nv..(j + 1) * nv].iter()
-                    .enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as u32;
+                verify[j] = vl[j * nv..(j + 1) * nv]
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap()
+                    .0 as u32;
             }
             // probabilistic acceptance (vLLM draft_sample_method=probabilistic):
             // accept draft d at row j w.p. min(1, p_target(d)/p_draft(d)); on
@@ -1102,34 +1361,48 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
                     let vrow = &vl[j * nv..(j + 1) * nv];
                     let pt = softmax_prob(vrow, d);
                     let pd = softmax_prob(&mtp.dz[j + 1], d);
-                    spec_rng ^= spec_rng << 13; spec_rng ^= spec_rng >> 7; spec_rng ^= spec_rng << 17;
+                    spec_rng ^= spec_rng << 13;
+                    spec_rng ^= spec_rng >> 7;
+                    spec_rng ^= spec_rng << 17;
                     let u = (spec_rng >> 11) as f64 / ((1u64 << 53) as f64);
                     if rounds <= 3 && j < 3 {
                         let t5v = top(vrow, 5);
                         let t5d = top(&mtp.dz[j + 1], 5);
-                        eprintln!("      j{j} d={d} pt={pt:.4} pd={pd:.4} targ_top5={:?} draft_top5={:?}", t5v, t5d);
+                        eprintln!(
+                            "      j{j} d={d} pt={pt:.4} pd={pd:.4} targ_top5={:?} draft_top5={:?}",
+                            t5v, t5d
+                        );
                     }
                     if u < (pt / pd.max(1e-300)).min(1.0) {
-                        n += 1; emitted.push(d as u32);
+                        n += 1;
+                        emitted.push(d as u32);
                     } else {
                         emitted.push(residual_sample(vrow, &mtp.dz[j + 1], &mut spec_rng));
                         break;
                     }
                 }
-                if n == kp - 1 { emitted.push(verify[kp - 1]); }
+                if n == kp - 1 {
+                    emitted.push(verify[kp - 1]);
+                }
             } else {
-                while n < kp - 1 && vtok[n + 1] == verify[n] { n += 1; }
+                while n < kp - 1 && vtok[n + 1] == verify[n] {
+                    n += 1;
+                }
                 emitted.extend_from_slice(&verify[..n + 1]);
             }
             let ne = emitted.len();
             spec_ids.extend_from_slice(&emitted);
             id = emitted[emitted.len() - 1];
-            rounds += 1; accepted += n as u64;
+            rounds += 1;
+            accepted += n as u64;
             let c_old = c;
             c += ne as i64;
             eprintln!("spec r{rounds}: verify={ms:.1}ms accept={n} emit={ne} pos={c}");
-            eprintln!("   vtok={:?}
-   veri={:?}", &vtok, &verify);
+            eprintln!(
+                "   vtok={:?}
+   veri={:?}",
+                &vtok, &verify
+            );
             r.rollback_conv(ne);
             let td = Instant::now();
             mtp.ctx_append(c_old);
@@ -1138,20 +1411,29 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
             // rows past dlen with the anchor (they can never be emitted).
             // fewer distinct tokens -> smaller expert union in verify: pad
             // rows past INKWELL_SPEC_DLEN with the anchor (never emitted).
-            let dlen: usize = std::env::var("INKWELL_SPEC_DLEN").ok()
-                .and_then(|v| v.parse().ok()).unwrap_or(7)
+            let dlen: usize = std::env::var("INKWELL_SPEC_DLEN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(7)
                 .min(kp - 1);
-            for j in dlen + 1..8 { vtok[j] = vtok[0]; }
+            for j in dlen + 1..8 {
+                vtok[j] = vtok[0];
+            }
             eprintln!("          draft={:.1}ms", td.elapsed().as_secs_f64() * 1e3);
         }
         let dt = t2.elapsed().as_secs_f64();
         let text = tok
-            .decode(&spec_ids).unwrap_or_else(|_| "<decode error>".into());
+            .decode(&spec_ids)
+            .unwrap_or_else(|_| "<decode error>".into());
         eprintln!("spec text: {text:?}");
-        eprintln!("spec: {} tok in {dt:.1}s = {:.1} tok/s ({} rounds, accept {:.0}%, {:.2} tok/round)",
-            spec_ids.len(), spec_ids.len() as f64 / dt, rounds,
+        eprintln!(
+            "spec: {} tok in {dt:.1}s = {:.1} tok/s ({} rounds, accept {:.0}%, {:.2} tok/round)",
+            spec_ids.len(),
+            spec_ids.len() as f64 / dt,
+            rounds,
             100.0 * accepted as f64 / (rounds.max(1) * 7) as f64,
-            spec_ids.len() as f64 / rounds.max(1) as f64);
+            spec_ids.len() as f64 / rounds.max(1) as f64
+        );
         return;
     }
     if let Ok(spec) = std::env::var("INKWELL_SPEC") {
@@ -1163,8 +1445,10 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
         let mut hist: Vec<u32> = ids.clone();
         hist.extend_from_slice(&gen_ids);
         hist.push(id);
-        let target: usize = std::env::var("INKWELL_SPEC_GENS").ok()
-            .and_then(|v| v.parse().ok()).unwrap_or(32);
+        let target: usize = std::env::var("INKWELL_SPEC_GENS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32);
         let mut spec_ids: Vec<u32> = Vec::new();
         let (mut rounds, mut drafted, mut accepted) = (0u64, 0u64, 0u64);
         let t2 = Instant::now();
@@ -1172,15 +1456,27 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
             let draft = drafter.propose(&hist, k);
             let nd = draft.len();
             let mut blk = [id; 8];
-            for (i, &d) in draft.iter().enumerate() { blk[i + 1] = d; }
+            for (i, &d) in draft.iter().enumerate() {
+                blk[i + 1] = d;
+            }
             let tv = Instant::now();
             let vl = r.step_block(&blk, pos);
             let ms = tv.elapsed().as_secs_f64() * 1e3;
             let nv = vl.len() / 8;
-            let verify: Vec<u32> = (0..8).map(|j| vl[j * nv..(j + 1) * nv].iter()
-                .enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as u32).collect();
+            let verify: Vec<u32> = (0..8)
+                .map(|j| {
+                    vl[j * nv..(j + 1) * nv]
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap()
+                        .0 as u32
+                })
+                .collect();
             let mut n = 0;
-            while n < nd && draft[n] == verify[n] { n += 1; }
+            while n < nd && draft[n] == verify[n] {
+                n += 1;
+            }
             let mut emitted: Vec<u32> = draft[..n].to_vec();
             emitted.push(verify[n]);
             let ne = emitted.len();
@@ -1188,18 +1484,25 @@ fn run_e2e(gg: Option<&inkwell_gguf::GgufFile>, cfg: &inkwell_core::InklingConfi
             spec_ids.extend_from_slice(&emitted);
             id = *emitted.last().unwrap();
             pos += ne as i64;
-            rounds += 1; drafted += nd as u64; accepted += n as u64;
+            rounds += 1;
+            drafted += nd as u64;
+            accepted += n as u64;
             eprintln!("spec r{rounds}: verify={ms:.1}ms draft={nd} accept={n} emit={ne} pos={pos}");
             r.rollback_conv(ne);
         }
         let dt = t2.elapsed().as_secs_f64();
         let text = tok
-            .decode(&spec_ids).unwrap_or_else(|_| "<decode error>".into());
+            .decode(&spec_ids)
+            .unwrap_or_else(|_| "<decode error>".into());
         eprintln!("spec text: {text:?}");
-        eprintln!("spec: {} tok in {dt:.1}s = {:.1} tok/s ({} rounds, accept {:.0}%, {:.2} tok/round)",
-            spec_ids.len(), spec_ids.len() as f64 / dt, rounds,
+        eprintln!(
+            "spec: {} tok in {dt:.1}s = {:.1} tok/s ({} rounds, accept {:.0}%, {:.2} tok/round)",
+            spec_ids.len(),
+            spec_ids.len() as f64 / dt,
+            rounds,
             100.0 * accepted as f64 / drafted.max(1) as f64,
-            spec_ids.len() as f64 / rounds.max(1) as f64);
+            spec_ids.len() as f64 / rounds.max(1) as f64
+        );
     }
 }
 
@@ -1210,7 +1513,10 @@ fn top(l: &[f32], n: usize) -> Vec<(usize, f32)> {
         if v.len() < n || x > v[n - 1].1 {
             v.push((i, x));
             let mut j = v.len() - 1;
-            while j > 0 && v[j].1 > v[j - 1].1 { v.swap(j, j - 1); j -= 1; }
+            while j > 0 && v[j].1 > v[j - 1].1 {
+                v.swap(j, j - 1);
+                j -= 1;
+            }
             v.truncate(n);
         }
     }
@@ -1221,8 +1527,11 @@ fn softmax_prob(l: &[f32], d: usize) -> f64 {
     let m = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
     let (mut s_, mut pd) = (0.0f64, 0.0f64);
     for (i, &v) in l.iter().enumerate() {
-        let e = ((v - m) as f64).exp(); s_ += e;
-        if i == d { pd = e; }
+        let e = ((v - m) as f64).exp();
+        s_ += e;
+        if i == d {
+            pd = e;
+        }
     }
     pd / s_.max(1e-300)
 }
@@ -1239,16 +1548,26 @@ fn residual_sample(vrow: &[f32], drow: &[f32], rng: &mut u64) -> u32 {
     let mut z = 0.0f64;
     for i in 0..vrow.len() {
         let r = (((vrow[i] - mv) as f64).exp() / sv - ((drow[i] - md) as f64).exp() / sd).max(0.0);
-        res[i] = r; z += r;
+        res[i] = r;
+        z += r;
     }
     if z <= 0.0 {
-        return vrow.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0 as u32;
+        return vrow
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0 as u32;
     }
-    *rng ^= *rng << 13; *rng ^= *rng >> 7; *rng ^= *rng << 17;
+    *rng ^= *rng << 13;
+    *rng ^= *rng >> 7;
+    *rng ^= *rng << 17;
     let mut u = (*rng >> 11) as f64 / ((1u64 << 53) as f64) * z;
     for (i, &r) in res.iter().enumerate() {
         u -= r;
-        if u <= 0.0 { return i as u32; }
+        if u <= 0.0 {
+            return i as u32;
+        }
     }
     vrow.len() as u32 - 1
 }

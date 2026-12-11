@@ -22,7 +22,8 @@ fn first_existing(envs: &[&str], candidates: &[PathBuf], fallback: Option<&str>)
 fn main() {
     // Overridable via env vars (see third_party/ggml/README.md).
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     let repo_ggml = manifest_dir.join("../../third_party/ggml/ggml-src");
 
     let root = first_existing(
@@ -30,8 +31,12 @@ fn main() {
         &[repo_ggml.clone(), home.join("lfm-gtx1060-bench/src-v2")],
         None,
     );
+
     let ggml_inc = root.join("ggml/include");
     let ggml_src = root.join("ggml/src");
+    let gguf_src = root.join("src");
+    let gguf_inc = root.join("include");
+
     assert!(
         ggml_inc.is_dir(),
         "ggml headers not found at {} — build patched ggml per third_party/ggml/README.md and set INKWELL_GGML_SRC",
@@ -55,7 +60,9 @@ fn main() {
 
     let cxx = first_existing(
         &["INKWELL_CXX", "CXX"],
-        &[home.join(".local/share/mise/installs/conda-gxx-linux-64/13.4.0/bin/x86_64-conda-linux-gnu-g++")],
+        &[home.join(
+            ".local/share/mise/installs/conda-gxx-linux-64/13.4.0/bin/x86_64-conda-linux-gnu-g++",
+        )],
         Some("g++"),
     );
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
@@ -63,18 +70,64 @@ fn main() {
     println!("cargo:rerun-if-changed=shim.cpp");
     let status = Command::new(&cxx)
         .args([
-            "-O2", "-std=c++17", "-fPIC",
+            "-O2",
+            "-std=c++17",
+            "-fPIC",
             &format!("-I{}", ggml_inc.display()),
             &format!("-I{}", ggml_src.display()),
-            "-c", "shim.cpp", "-o", &format!("{out}/shim.o"),
+            &format!("-I{}", gguf_inc.display()),
+            &format!("-I{}", gguf_src.display()),
+            "-c",
+            "shim.cpp",
+            "-o",
+            &format!("{out}/shim.o"),
         ])
         .status()
         .expect("g++");
+
     assert!(status.success(), "shim compile failed");
-    let status = Command::new("ar")
-        .args(["rcs", &format!("{out}/libinkwell_shim.a"), &format!("{out}/shim.o")])
-        .status()
-        .expect("ar");
+
+    // Compile llama-grammar sources (needed by shim.cpp's grammar functions)
+    let grammar_sources = [gguf_src.join("llama-grammar.cpp")];
+    let mut grammar_objs = Vec::new();
+    for src in &grammar_sources {
+        assert!(src.is_file(), "missing grammar source: {}", src.display());
+        let stem = src.file_stem().unwrap().to_string_lossy();
+        let obj = format!("{out}/{stem}.o");
+        println!("cargo:rerun-if-changed={}", src.display());
+        let status = Command::new(&cxx)
+            .args([
+                "-O2",
+                "-std=c++17",
+                "-fPIC",
+                &format!("-I{}", ggml_inc.display()),
+                &format!("-I{}", ggml_src.display()),
+                &format!("-I{}", gguf_inc.display()),
+                &format!("-I{}", gguf_src.display()),
+                "-c",
+                src.to_str().unwrap(),
+                "-o",
+                &obj,
+            ])
+            .status()
+            .expect("g++ grammar compile");
+        assert!(
+            status.success(),
+            "grammar compile failed: {}",
+            src.display()
+        );
+        grammar_objs.push(obj);
+    }
+
+    let lib = format!("{out}/libinkwell_shim.a");
+    let shim = format!("{out}/shim.o");
+    let mut ar_args = vec!["rcs", &lib, &shim];
+
+    for obj in &grammar_objs {
+        ar_args.push(obj);
+    }
+
+    let status = Command::new("ar").args(&ar_args).status().expect("ar");
     assert!(status.success(), "ar failed");
 
     println!("cargo:rustc-link-search={out}");
@@ -85,4 +138,5 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=ggml-cuda");
     println!("cargo:rustc-link-lib=dylib=ggml-cpu");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libdir.display());
+    println!("cargo:rustc-link-arg=-lstdc++");
 }

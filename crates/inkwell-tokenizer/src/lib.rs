@@ -142,7 +142,13 @@ fn parse_merge_chunk(
         match m {
             MetaValue::Str(s) => {
                 let (a, b) = split_merge_str(s)?;
-                entries.push(resolve_merge_pair(token_to_id, a, b, base + j, &mut merged)?);
+                entries.push(resolve_merge_pair(
+                    token_to_id,
+                    a,
+                    b,
+                    base + j,
+                    &mut merged,
+                )?);
             }
             _ => return Err(TokError::BadKey("tokenizer.ggml.merges")),
         }
@@ -336,7 +342,13 @@ fn parse_hf_merge_chunk(
             HfMerge::Pair(a, b) => (a.as_str(), b.as_str()),
             HfMerge::Str(s) => split_merge_str(s)?,
         };
-        entries.push(resolve_merge_pair(token_to_id, a, b, base + j, &mut merged)?);
+        entries.push(resolve_merge_pair(
+            token_to_id,
+            a,
+            b,
+            base + j,
+            &mut merged,
+        )?);
     }
     Ok(entries)
 }
@@ -511,7 +523,9 @@ impl Tokenizer {
                 return Err(TokError::BadFormat("expected BPE tokenizer.json"));
             }
         }
-        let split_pattern = validate_hf_pipeline(&parsed)?.unwrap_or(GPT4O_PATTERN).to_owned();
+        let split_pattern = validate_hf_pipeline(&parsed)?
+            .unwrap_or(GPT4O_PATTERN)
+            .to_owned();
         let ignore_merges = parsed.model.ignore_merges;
 
         let max_vocab_id = parsed.model.vocab.values().copied().max();
@@ -585,7 +599,9 @@ impl Tokenizer {
                 let mut jobs = Vec::with_capacity(nth);
                 for (ci, chunk) in merges.chunks(chunk_len).enumerate() {
                     let tid = &token_to_id;
-                    jobs.push(scope.spawn(move || parse_hf_merge_chunk(tid, chunk, ci * chunk_len)));
+                    jobs.push(
+                        scope.spawn(move || parse_hf_merge_chunk(tid, chunk, ci * chunk_len)),
+                    );
                 }
                 for job in jobs {
                     parts.push(job.join().expect("merge parser panicked"));
@@ -836,6 +852,42 @@ impl Tokenizer {
         }
         out.extend_from_slice(&syms[..len]);
     }
+
+    /// Returns (flat_code_points, token_offsets) for the grammar mask.
+    /// Layout: flat_code_points is a null-terminated array of Unicode code points per token.
+    /// token_offsets[i] = byte offset into flat_code_points where token i's code points start.
+    /// Each token's code points are followed by a 0 (null terminator).
+    pub fn grammar_code_points(&self) -> (Vec<u32>, Vec<usize>) {
+        let n = self.tokens.len();
+        let mut flat: Vec<u32> = Vec::new();
+        let mut offsets: Vec<usize> = Vec::with_capacity(n);
+
+        for i in 0..n {
+            offsets.push(flat.len());
+            let tok = &self.tokens[i];
+            // Decode the byte-level BPE string back to actual bytes, then to code points
+            let bytes: Vec<u8> = tok
+                .chars()
+                .filter_map(|c| self.decode_byte_char(c))
+                .collect();
+            // Decode UTF-8 bytes to Unicode code points
+            if let Ok(s) = std::str::from_utf8(&bytes) {
+                for cp in s.chars() {
+                    flat.push(cp as u32);
+                }
+            }
+
+            // for cp in std::str::from_utf8(&bytes)
+            //     .map(|s| s.chars().map(|c| c as u32))
+            //     .unwrap_or_default()
+            // {
+            //     flat.push(cp);
+            // }
+
+            flat.push(0); // null terminator
+        }
+        (flat, offsets)
+    }
 }
 
 #[cfg(test)]
@@ -867,10 +919,14 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
         let gguf_path = std::env::var("INKWELL_TEST_TOK_GGUF")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(&home).join("models/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf"));
+            .unwrap_or_else(|_| {
+                PathBuf::from(&home).join("models/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf")
+            });
         let json_path = std::env::var("INKWELL_TEST_TOK_JSON")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(&home).join(".cache/inkwell-test-tok/tokenizer.json"));
+            .unwrap_or_else(|_| {
+                PathBuf::from(&home).join(".cache/inkwell-test-tok/tokenizer.json")
+            });
         if !gguf_path.is_file() || !json_path.is_file() {
             return;
         }
@@ -904,7 +960,10 @@ mod tests {
         for sample in samples {
             let ids_gg = t_gg.encode_with_special(sample);
             let ids_hf = t_hf.encode_with_special(sample);
-            assert_eq!(ids_hf, ids_gg, "encode_with_special mismatch on: {sample:?}");
+            assert_eq!(
+                ids_hf, ids_gg,
+                "encode_with_special mismatch on: {sample:?}"
+            );
             assert_eq!(
                 t_hf.encode(sample),
                 t_gg.encode(sample),
@@ -916,5 +975,89 @@ mod tests {
                 "decode mismatch on: {sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn grammar_code_points_layout_is_correct() {
+        // Use the GGUF tokenizer if available, skip otherwise
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+        let gguf_path = PathBuf::from(&home).join("models/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf");
+        if !gguf_path.is_file() {
+            return;
+        }
+        let gg = GgufFile::open(&gguf_path).expect("open gguf");
+        let tok = Tokenizer::from_gguf(&gg).expect("tokenizer");
+
+        let (flat, offsets) = tok.grammar_code_points();
+        let n = tok.n_tokens() as usize;
+        assert_eq!(offsets.len(), n);
+
+        // Verify: each token's code points are null-terminated
+        for i in 0..n {
+            let start = offsets[i];
+            let end = if i + 1 < n {
+                offsets[i + 1]
+            } else {
+                flat.len()
+            };
+            // Must contain at least one null terminator
+            assert!(
+                flat[start..end].contains(&0),
+                "token {i} missing null terminator"
+            );
+            // Null terminator must be the LAST element in this token's slice
+            assert_eq!(
+                flat[end - 1],
+                0,
+                "token {i} null not at end (offsets misaligned)"
+            );
+        }
+
+        // Spot-check: find the token for ":" and verify it decodes to code point 0x3A
+        let colon_id = tok.token_id(":").expect("':' not in vocab");
+        let start = offsets[colon_id as usize];
+        assert_eq!(
+            flat[start], 0x3A,
+            "':' token should be code point 0x3A, got 0x{:X}",
+            flat[start]
+        );
+        assert_eq!(flat[start + 1], 0, "':' token should be null-terminated");
+
+        // Spot-check: find the token for "{" and verify it decodes to code point 0x7B
+        let brace_id = tok.token_id("{").expect("'{' not in vocab");
+        let start = offsets[brace_id as usize];
+        assert_eq!(
+            flat[start], 0x7B,
+            "'{{' token should be code point 0x7B, got 0x{:X}",
+            flat[start]
+        );
+        assert_eq!(flat[start + 1], 0, "'{{' token should be null-terminated");
+        // Spot-check: find the token for "\"" and verify it decodes to code point 0x22
+        let quote_id = tok.token_id("\"").expect("'\"' not in vocab");
+        let start = offsets[quote_id as usize];
+        assert_eq!(
+            flat[start], 0x22,
+            "'\"' token should be code point 0x22, got 0x{:X}",
+            flat[start]
+        );
+        assert_eq!(flat[start + 1], 0, "'\"' token should be null-terminated");
+
+        // Spot-check: a multi-char token like "name" should have 4 code points
+        let name_id = tok.token_id("name").expect("'name' not in vocab");
+        let start = offsets[name_id as usize];
+        let end = offsets
+            .get(name_id as usize + 1)
+            .copied()
+            .unwrap_or(flat.len());
+        let cps: Vec<u32> = flat[start..end]
+            .iter()
+            .take_while(|&&cp| cp != 0)
+            .copied()
+            .collect();
+        assert_eq!(
+            cps,
+            vec![0x6E, 0x61, 0x6D, 0x65],
+            "'name' should be n,a,m,e"
+        );
     }
 }
